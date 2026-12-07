@@ -27,6 +27,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -103,31 +109,69 @@ fun Pill(text: String, on: Boolean, modifier: Modifier, click: () -> Unit) {
 }
 
 @Composable
+fun Chip(text: String, outline: Boolean) {
+    val shape = RoundedCornerShape(9.dp)
+    val look = if (outline) Modifier.border(1.dp, Color.White.copy(alpha = 0.25f), shape)
+        else Modifier.background(Color.White.copy(alpha = 0.1f), shape)
+    Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = look.padding(horizontal = 8.dp, vertical = 4.dp))
+}
+
+@Composable
 fun LessonRow(l: Lesson, mode: Int, today: Boolean, now: Int, next: Boolean = false) {
     val r = range(l.time)
     val live = today && r != null && now >= r.first && now < r.second
     val past = today && r != null && now >= r.second
-    val shape = RoundedCornerShape(24.dp)
-    Row(Modifier.fillMaxWidth().alpha(if (past) 0.5f else 1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        Column(Modifier.width(42.dp).padding(top = 19.dp)) {
-            Text(r?.let { clock(it.first) } ?: l.number, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            if (r != null) Text(clock(r.second), color = Muted, fontSize = 12.sp)
+    val shape = RoundedCornerShape(22.dp)
+    val fill = when {
+        live && !l.pair -> Modifier.background(Accent.copy(alpha = 0.18f)).border(1.dp, Accent, shape)
+        l.pair -> Modifier.background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.19f), Color.White.copy(alpha = 0.07f))))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+            .drawBehind { drawRect(Accent, size = Size(4.dp.toPx(), size.height)) }
+        else -> Modifier.drawBehind {
+            drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = CornerRadius(22.dp.toPx()),
+                style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))))
         }
-        Column(Modifier.weight(1f).clip(shape)
-            .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.17f), Color.White.copy(alpha = 0.06f))))
-            .border(1.dp, if (live) Accent else Color.White.copy(alpha = 0.1f), shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp)) {
-            val badge = listOfNotNull(if (live) "идёт" else if (next) "далее" else null,
-                if (l.changed) "изменение" else null).joinToString(" · ")
-            if (badge.isNotEmpty()) Text(badge, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Text(l.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+    // линия времени с точкой
+    Row(Modifier.fillMaxWidth().alpha(if (past) 0.4f else 1f).drawBehind {
+        val x = 52.dp.toPx()
+        drawLine(Color.White.copy(alpha = 0.12f), Offset(x, 0f), Offset(x, size.height + 12.dp.toPx()), 2.dp.toPx())
+        drawCircle(if (live) Accent else Color.Gray, 5.dp.toPx(), Offset(x, 20.dp.toPx()))
+    }) {
+        Column(Modifier.width(63.dp).padding(top = 11.dp)) {
+            Text(r?.let { clock(it.first) } ?: l.number, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            if (r != null) Text(clock(r.second), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, start = 6.dp))
+        }
+        Column(Modifier.weight(1f).clip(shape).then(fill).padding(horizontal = 18.dp, vertical = if (l.pair) 16.dp else 13.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(l.title, color = if (l.pair || live) Color.White else Muted,
+                fontSize = if (l.pair) 18.sp else 15.sp, fontWeight = if (l.pair) FontWeight.Bold else FontWeight.Medium)
+            val badge = listOfNotNull(if (live) "ИДЁТ" else if (next) "ДАЛЕЕ" else null,
+                if (l.changed) "ИЗМЕНЕНИЕ" else null).joinToString(" · ")
+            if (badge.isNotEmpty()) Text(badge, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.background(if (live) Color.White else Accent.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 9.dp, vertical = 3.dp))
             val who = when (mode) { 0 -> l.teacher; 1 -> l.group; else -> listOf(l.group, l.teacher).filter { it.isNotEmpty() }.joinToString(" · ") }
-            Text(listOf(if (mode == 2) "" else l.room, who).filter { it.isNotEmpty() }.joinToString("  "),
-                color = Muted, fontSize = 13.5.sp, modifier = Modifier.padding(top = 10.dp))
+            val room = if (mode == 2) "" else l.room
+            if (room.isNotEmpty() || who.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (room.isNotEmpty()) Chip(room, true)
+                Text(who, color = Muted, fontSize = 14.sp)
+            }
+            // половинки: две равные части с перерывом 5 минут
+            if (l.pair && r != null && r.second - r.first >= 60) {
+                val half = (r.second - r.first - 5) / 2
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Chip("${clock(r.first)}–${clock(r.first + half)}", false)
+                    Text("5 мин", color = Muted, fontSize = 11.sp)
+                    Chip("${clock(r.second - half)}–${clock(r.second)}", false)
+                }
+            }
             if (l.note.isNotEmpty()) Text(l.note, color = Muted, fontSize = 13.sp)
             if (live && r != null) LinearProgressIndicator(
                 progress = { (now - r.first).toFloat() / (r.second - r.first).coerceAtLeast(1) },
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp), color = Accent)
+                modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White)
         }
     }
 }
@@ -138,8 +182,9 @@ fun Screen() {
     var date by remember { mutableStateOf("") }
     var shown by remember { mutableStateOf("") }
     var groups by remember { mutableStateOf(emptyList<Group>()) }
-    var mode by remember { mutableIntStateOf(prefs.getInt("mode", 0)) }
-    var selected by remember { mutableStateOf(prefs.getString("ent$mode", "") ?: "") }
+    var favorite by remember { mutableStateOf(prefs.getString("favorite", "") ?: "") }
+    var mode by remember { mutableIntStateOf(favorite.substringBefore(":").toIntOrNull() ?: prefs.getInt("mode", 0)) }
+    var selected by remember { mutableStateOf(if (favorite.isNotEmpty()) favorite.substringAfter(":") else prefs.getString("ent$mode", "") ?: "") }
     var status by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
@@ -216,9 +261,15 @@ fun Screen() {
             Offset(size.width * (1f - 0.35f * shift.value), size.height * 0.95f), size.width))
     }) {
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Расписание ПМК", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton({ reload++ }) { Text("Обновить", color = Color.White) }
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Расписание ", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("ПМК", color = Accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("BETA", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 8.dp).background(Accent.copy(alpha = 0.2f), RoundedCornerShape(99.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp))
+                Spacer(Modifier.weight(1f))
+                TextButton({ reload++ }) { Text("⟳", color = Color.White, fontSize = 22.sp) }
+                Pill("Сегодня", true, Modifier.width(80.dp)) { date = today; reload++ }
             }
             Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(99.dp)).padding(3.dp)) {
                 listOf("Группа", "Преподаватель", "Аудитория").forEachIndexed { i, t ->
@@ -235,13 +286,31 @@ fun Screen() {
                     items((-2..10).toList()) { n ->
                         val d = Calendar.getInstance().apply { time = start; add(Calendar.DATE, n) }.time
                         val id = format(d, "yyyy-MM-dd")
-                        Pill(format(d, "EE\nd"), id == base, Modifier.width(46.dp)) { date = id }
+                        val on = id == base
+                        val color = if (on) Bg else Color.White
+                        Column(Modifier.width(46.dp).clip(RoundedCornerShape(16.dp))
+                            .background(if (on) Color.White else Color.Transparent)
+                            .clickable { date = id }.padding(vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(format(d, "EE").uppercase(), color = color.copy(alpha = 0.6f), fontSize = 11.sp)
+                            Text(format(d, "d"), color = color, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
-            Box {
-                Text(name.ifEmpty { "…" } + " ▾", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { menu = true })
+            HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+            Box(Modifier.padding(top = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name.ifEmpty { "…" } + " ⌄", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Black,
+                            textGeometricTransform = TextGeometricTransform(scaleX = 1.12f)),
+                        modifier = Modifier.weight(1f, fill = false).clickable { menu = true })
+                    Text(if (favorite == "$mode:$name") "★" else "☆", color = Color(0xFFF5A623), fontSize = 28.sp,
+                        modifier = Modifier.padding(start = 14.dp).clickable {
+                            favorite = "$mode:$name"
+                            prefs.edit().putString("favorite", favorite).putInt("mode", mode).putString("ent$mode", name).apply()
+                        })
+                }
                 DropdownMenu(menu, { menu = false }) {
                     names.forEach { n ->
                         DropdownMenuItem({ Text(n) }, {
@@ -252,7 +321,9 @@ fun Screen() {
                     }
                 }
             }
-            Text(status.ifEmpty { day(base)?.let { format(it, "EEEE, d MMMM") } ?.plus(if (count > 0) " · $count $word" else "") ?: "" },
+            Text(status.ifEmpty { day(base)?.let { format(it, "EEEE, d MMMM") } ?.plus(if (count > 0) " · $count $word" else "")
+                ?.plus(lessons.filter { it.pair }.mapNotNull { range(it.time) }.let { p ->
+                    if (p.isEmpty()) "" else " · ${clock(p.first().first)}–${clock(p.last().second)}" }) ?: "" },
                 color = Muted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 16.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(notes) {
