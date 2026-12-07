@@ -22,6 +22,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -32,10 +39,11 @@ import java.util.*
 
 const val API = "https://api.pmkspo.ru/v1/schedule"
 
-data class Lesson(val number: String, val title: String, val room: String, val teacher: String, val time: String)
-data class Group(val id: String, val name: String, val lessons: List<Lesson>)
+data class Lesson(val number: String, val title: String, val room: String, val teacher: String, val time: String, val group: String,
+    val pair: Boolean = true, val changed: Boolean = false, val note: String = "")
+data class Group(val id: String, val name: String, val lessons: List<Lesson>, val message: String = "")
 
-fun parse(text: String): Pair<String, List<Group>> {
+fun parse(text: String): Triple<String, List<Group>, String> {
     val j = JSONObject(text)
     val s = j.getJSONObject("schedule")
     val groups = s.keys().asSequence().map { id ->
@@ -49,12 +57,14 @@ fun parse(text: String): Pair<String, List<Group>> {
                     if (p.isNull(k)) null else p.optString(k).ifBlank { null }
                 } ?: ""
                 list += Lesson(f("number"), f("discipline"), f("auditory_name", "auditory"),
-                    f("teacher_name", "teacher"), f("time", "start"))
+                    f("teacher_name", "teacher"), f("time", "start"), g.optString("name", id),
+                    key == "pair", f("status").let { it.isNotEmpty() && it != "1" },
+                    listOf(f("progress"), f("message")).filter { it.isNotEmpty() }.joinToString(" · "))
             }
         }
-        Group(id, g.optString("name", id), list)
+        Group(id, g.optString("name", id), list, if (g.isNull("message")) "" else g.optString("message"))
     }.sortedBy { it.name }.toList()
-    return j.optString("date") to groups
+    return Triple(j.optString("date"), groups, if (j.isNull("message")) "" else j.optString("message"))
 }
 
 fun download(url: String): String {
@@ -71,26 +81,82 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+val Bg = Color(0xFF0B0405)
+val Accent = Color(0xFFFF5A5F)
+val Muted = Color.White.copy(alpha = 0.58f)
+
+fun range(t: String): Pair<Int, Int>? {
+    val n = Regex("(\\d{1,2})[:.](\\d{2})").findAll(t)
+        .map { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() }.toList()
+    return if (n.size >= 2) n.first() to n.last() else null
+}
+fun clock(m: Int) = "%d:%02d".format(m / 60, m % 60)
+fun day(s: String): Date? = runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(s) }.getOrNull()
+fun format(d: Date, p: String): String = SimpleDateFormat(p, Locale("ru")).format(d)
+
+@Composable
+fun Pill(text: String, on: Boolean, modifier: Modifier, click: () -> Unit) {
+    Box(modifier.clip(RoundedCornerShape(99.dp)).background(if (on) Color.White else Color.Transparent)
+        .clickable(onClick = click).padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = if (on) Bg else Color.White, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+@Composable
+fun LessonRow(l: Lesson, mode: Int, today: Boolean, now: Int, next: Boolean = false) {
+    val r = range(l.time)
+    val live = today && r != null && now >= r.first && now < r.second
+    val past = today && r != null && now >= r.second
+    val shape = RoundedCornerShape(24.dp)
+    Row(Modifier.fillMaxWidth().alpha(if (past) 0.5f else 1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(Modifier.width(42.dp).padding(top = 19.dp)) {
+            Text(r?.let { clock(it.first) } ?: l.number, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            if (r != null) Text(clock(r.second), color = Muted, fontSize = 12.sp)
+        }
+        Column(Modifier.weight(1f).clip(shape)
+            .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.17f), Color.White.copy(alpha = 0.06f))))
+            .border(1.dp, if (live) Accent else Color.White.copy(alpha = 0.1f), shape)
+            .padding(horizontal = 18.dp, vertical = 16.dp)) {
+            val badge = listOfNotNull(if (live) "идёт" else if (next) "далее" else null,
+                if (l.changed) "изменение" else null).joinToString(" · ")
+            if (badge.isNotEmpty()) Text(badge, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(l.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            val who = when (mode) { 0 -> l.teacher; 1 -> l.group; else -> listOf(l.group, l.teacher).filter { it.isNotEmpty() }.joinToString(" · ") }
+            Text(listOf(if (mode == 2) "" else l.room, who).filter { it.isNotEmpty() }.joinToString("  "),
+                color = Muted, fontSize = 13.5.sp, modifier = Modifier.padding(top = 10.dp))
+            if (l.note.isNotEmpty()) Text(l.note, color = Muted, fontSize = 13.sp)
+            if (live && r != null) LinearProgressIndicator(
+                progress = { (now - r.first).toFloat() / (r.second - r.first).coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp), color = Accent)
+        }
+    }
+}
+
 @Composable
 fun Screen() {
     val prefs = LocalContext.current.getSharedPreferences("pmk", Context.MODE_PRIVATE)
-    var date by remember { mutableStateOf("") } // пусто = день, который отдаёт сервер
+    var date by remember { mutableStateOf("") }
     var shown by remember { mutableStateOf("") }
     var groups by remember { mutableStateOf(emptyList<Group>()) }
-    var selected by remember { mutableStateOf(prefs.getString("group", "") ?: "") }
+    var mode by remember { mutableIntStateOf(prefs.getInt("mode", 0)) }
+    var selected by remember { mutableStateOf(prefs.getString("ent$mode", "") ?: "") }
     var status by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(15000); tick = System.currentTimeMillis() } }
 
     LaunchedEffect(date, reload) {
         status = "Загрузка…"
         groups = emptyList()
         val key = "day$date"
         fun show(text: String) {
-            val (d, g) = parse(text)
+            val (d, g, m) = parse(text)
             check(date.isEmpty() || d == date) { "нет такого дня" }
             shown = d
             groups = g
+            message = m
         }
         try {
             val text = withContext(Dispatchers.IO) { download(if (date.isEmpty()) API else "$API?date=$date") }
@@ -105,56 +171,96 @@ fun Screen() {
         }
     }
 
-    fun move(days: Int) {
-        val f = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val c = Calendar.getInstance()
-        c.time = f.parse(date.ifEmpty { shown }) ?: Date()
-        c.add(Calendar.DATE, days)
-        date = f.format(c.time)
+    val all = groups.flatMap { it.lessons }
+    val names = when (mode) {
+        0 -> groups.map { it.name }
+        1 -> all.map { it.teacher }
+        else -> all.map { it.room }
+    }.filter { it.isNotEmpty() }.distinct().sorted()
+    val name = if (selected in names) selected else names.firstOrNull() ?: ""
+    val lessons = all.filter { name == when (mode) { 0 -> it.group; 1 -> it.teacher; else -> it.room } }
+        .sortedBy { range(it.time)?.first ?: 9999 }
+    val cal = Calendar.getInstance().apply { timeInMillis = tick }
+    val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    val today = format(cal.time, "yyyy-MM-dd")
+    val base = date.ifEmpty { shown }
+
+    // большие перерывы (от 20 минут) и окна между парами
+    val rows = mutableListOf<Lesson>()
+    var end: Int? = null
+    for (l in lessons) {
+        val r = range(l.time)
+        val e = end
+        if (e != null && r != null && r.first - e >= 20) {
+            val g = r.first - e
+            val label = if (mode == 2) "Свободно" else if (g >= 60) "Окно" else "Перерыв"
+            val length = if (g < 60) "$g мин" else "${g / 60} ч ${g % 60} мин"
+            rows += Lesson("", "$label · $length", "", "", "${clock(e)}-${clock(r.first)}", "", pair = false)
+        }
+        rows += l
+        if (r != null) end = maxOf(end ?: 0, r.second)
     }
+    val nextLesson = if (base == today) lessons.firstOrNull { (range(it.time)?.first ?: -1) > now } else null
+    val count = lessons.count { it.pair }
+    val word = if (count == 1) "пара" else if (count in 2..4) "пары" else "пар"
+    val notes = listOf(message, if (mode == 0) groups.find { it.name == name }?.message ?: "" else "")
+        .filter { it.isNotEmpty() }
 
     val shift = rememberInfiniteTransition(label = "bg").animateFloat(
         0f, 1f, infiniteRepeatable(tween(9000), RepeatMode.Reverse), label = "shift")
-    val group = groups.find { it.id == selected } ?: groups.firstOrNull()
-    val glass = Color.White.copy(alpha = 0.09f)
-
-    // градиент читается только при отрисовке, поэтому экран не пересобирается каждый кадр
     Box(Modifier.fillMaxSize().drawBehind {
-        drawRect(Color(0xFF0B0B1A))
-        drawRect(Brush.radialGradient(listOf(Color(0xAA4F46E5), Color.Transparent),
-            Offset(size.width * shift.value, size.height * 0.2f), size.width))
-        drawRect(Brush.radialGradient(listOf(Color(0x88DB2777), Color.Transparent),
-            Offset(size.width * (1 - shift.value), size.height * 0.8f), size.width))
+        drawRect(Bg)
+        drawRect(Brush.radialGradient(listOf(Color(0xFFEA3A30), Color.Transparent),
+            Offset(size.width * 0.35f * shift.value, size.height), size.width * 1.2f))
+        drawRect(Brush.radialGradient(listOf(Color(0xFFA3206F), Color.Transparent),
+            Offset(size.width * (1f - 0.35f * shift.value), size.height * 0.95f), size.width))
     }) {
-        Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
-            Text("Расписание ПМК", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ move(-1) }, enabled = shown.isNotEmpty()) { Text("◀") }
-                Text(date.ifEmpty { shown }, color = Color.White)
-                TextButton({ move(1) }, enabled = shown.isNotEmpty()) { Text("▶") }
-                TextButton({ reload++ }) { Text("Обновить") }
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Расписание ПМК", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton({ reload++ }) { Text("Обновить", color = Color.White) }
+            }
+            Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(99.dp)).padding(3.dp)) {
+                listOf("Группа", "Преподаватель", "Аудитория").forEachIndexed { i, t ->
+                    Pill(t, mode == i, Modifier.weight(1f)) {
+                        mode = i
+                        selected = prefs.getString("ent$i", "") ?: ""
+                        prefs.edit().putInt("mode", i).apply()
+                    }
+                }
+            }
+            val start = day(base)
+            if (start != null) key(base) {
+                LazyRow(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items((-2..10).toList()) { n ->
+                        val d = Calendar.getInstance().apply { time = start; add(Calendar.DATE, n) }.time
+                        val id = format(d, "yyyy-MM-dd")
+                        Pill(format(d, "EE\nd"), id == base, Modifier.width(46.dp)) { date = id }
+                    }
+                }
             }
             Box {
-                Button({ menu = true }) { Text(group?.name ?: "Группа") }
+                Text(name.ifEmpty { "…" } + " ▾", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { menu = true })
                 DropdownMenu(menu, { menu = false }) {
-                    groups.forEach { g ->
-                        DropdownMenuItem({ Text(g.name) }, {
-                            selected = g.id
-                            prefs.edit().putString("group", g.id).apply()
+                    names.forEach { n ->
+                        DropdownMenuItem({ Text(n) }, {
+                            selected = n
+                            prefs.edit().putString("ent$mode", n).apply()
                             menu = false
                         })
                     }
                 }
             }
-            if (status.isNotEmpty()) Text(status, color = Color.LightGray)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(top = 12.dp)) {
-                items(group?.lessons.orEmpty()) { l ->
-                    Column(Modifier.fillMaxWidth().background(glass, RoundedCornerShape(20.dp)).padding(16.dp)) {
-                        Text("${l.number}  ${l.time}", color = Color(0xFFA5B4FC))
-                        Text(l.title, color = Color.White, fontSize = 18.sp)
-                        Text(listOf(l.room, l.teacher).filter { it.isNotEmpty() }.joinToString(" · "), color = Color.LightGray)
-                    }
+            Text(status.ifEmpty { day(base)?.let { format(it, "EEEE, d MMMM") } ?.plus(if (count > 0) " · $count $word" else "") ?: "" },
+                color = Muted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 16.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(notes) {
+                    Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.fillMaxWidth()
+                        .background(Accent.copy(alpha = 0.24f), RoundedCornerShape(24.dp)).padding(16.dp))
                 }
+                items(rows) { LessonRow(it, mode, base == today, now, it === nextLesson) }
+                if (lessons.isEmpty() && status.isEmpty()) item { Text("Пар нет", color = Muted) }
             }
         }
     }
